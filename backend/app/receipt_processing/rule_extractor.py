@@ -83,6 +83,7 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
         "id transaksi", "no transaksi", "no.", "struk", "bill", "belum dibayar", "meja", "a.n.",
         "antrian", "kasir", "cashier", "pelanggan", "customer", "member",
         "status", "metode", "sn:", "sn ", "npwp", "phone", "telp", "hp", "wa",
+        "nama order", "order", "copy", "sandi wifi", "wifi", "terbayar", "dicetak",
         "catatan", "notes", "note", "points", "poin", "earned",
         "terima kasih", "thanks", "barang yang", "mohon periksa", "silakan ke kasir", "#qty",
     )
@@ -150,6 +151,10 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
         rounding_amount = costs["rounding_amount"]
         printed_subtotal = costs["printed_subtotal"]
         receipt_total = costs["receipt_total"]
+        payment_amount = costs["payment_amount"]
+        change_amount = costs["change_amount"]
+        inconsistent_fields: list[str] = []
+        discrepancy_amount = Decimal("0.00")
 
         # Hitung total secara deterministik dari item + komponen biaya
         computed_grand_total = (
@@ -173,6 +178,8 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                 # dan beritahu pengguna jika ada ketidakcocokan
                 if receipt_total >= Decimal("100") or items_subtotal < Decimal("1000"):
                     grand_total = receipt_total
+                    discrepancy_amount = abs(computed_grand_total - receipt_total).quantize(Decimal("0.01"))
+                    inconsistent_fields.append("total_amount")
                     warnings.append(
                         f"Selisih perhitungan item + biaya (Rp {computed_grand_total:,.0f}) dengan total tercetak "
                         f"di struk (Rp {receipt_total:,.0f}). Total mengacu pada angka struk; mohon periksa."
@@ -188,6 +195,9 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
             unidentified.append("receipt_total")
 
         if printed_subtotal is not None and abs(items_subtotal - printed_subtotal) > Decimal("50"):
+            inconsistent_fields.append("items_subtotal")
+            if discrepancy_amount == Decimal("0.00"):
+                discrepancy_amount = abs(items_subtotal - printed_subtotal).quantize(Decimal("0.01"))
             warnings.append(
                 f"Selisih antara jumlah item terbaca (Rp {items_subtotal:,.0f}) dan subtotal struk "
                 f"(Rp {printed_subtotal:,.0f}). Kemungkinan ada item terlewat atau salah baca."
@@ -206,6 +216,10 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
             "total_amount": str(grand_total),
             "receipt_total": str(receipt_total) if receipt_total is not None else None,
             "printed_subtotal": str(printed_subtotal) if printed_subtotal is not None else None,
+            "payment_amount": str(payment_amount) if payment_amount is not None else None,
+            "change_amount": str(change_amount) if change_amount is not None else None,
+            "discrepancy_amount": str(discrepancy_amount),
+            "inconsistent_fields": inconsistent_fields,
             "tax_included": tax_included,
             "unidentified_fields": unidentified,
             "needs_user_review": True,
@@ -230,22 +244,24 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
         if iso_match:
             return iso_match.group(1), True
 
-        dmy_match = re.search(r"(\d{1,2})[./-](\d{1,2})[./-](20\d{2})", ocr_text)
+        dmy_match = re.search(r"(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})", ocr_text)
         if dmy_match:
-            day, month, year = int(dmy_match.group(1)), int(dmy_match.group(2)), int(dmy_match.group(3))
-            if 1 <= month <= 12 and 1 <= day <= 31:
+            day, month, raw_year = int(dmy_match.group(1)), int(dmy_match.group(2)), dmy_match.group(3)
+            year = int(raw_year) if len(raw_year) == 4 else 2000 + int(raw_year)
+            if 2000 <= year <= 2100 and 1 <= month <= 12 and 1 <= day <= 31:
                 try:
                     return date(year, month, day).isoformat(), True
                 except ValueError:
                     pass
 
-        d_mon_y = re.search(r"(\d{1,2})[./\s-]+([A-Za-z]{3,9})[./\s-]+(20\d{2})", ocr_text)
+        d_mon_y = re.search(r"(\d{1,2})[./\s-]+([A-Za-z]{3,9})[./\s-]+(\d{2,4})", ocr_text)
         if d_mon_y:
             day = int(d_mon_y.group(1))
             mon_str = d_mon_y.group(2).lower()
-            year = int(d_mon_y.group(3))
+            raw_year = d_mon_y.group(3)
+            year = int(raw_year) if len(raw_year) == 4 else 2000 + int(raw_year)
             month = INDONESIAN_MONTHS.get(mon_str)
-            if month and 1 <= day <= 31:
+            if 2000 <= year <= 2100 and month and 1 <= day <= 31:
                 try:
                     return date(year, month, day).isoformat(), True
                 except ValueError:
@@ -299,6 +315,10 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
         printed_subtotal: Decimal | None = None
         grand_total: Decimal | None = None
         regular_total: Decimal | None = None
+        total_bayar_val: Decimal | None = None
+        payment_amount: Decimal | None = None
+        change_amount: Decimal | None = None
+        has_cash_tender = False
         discount_amount = Decimal("0.00")
         tax_amount = Decimal("0.00")
         service_charge = Decimal("0.00")
@@ -310,13 +330,24 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
         for line in summary_lines:
             lower = line.lower()
             compact = lower.replace(" ", "")
-            if any(
-                tok in compact
-                for tok in ("point", "poin", "kembalian", "change", "tunai", "cash", "dibayar", "transfer", "qris")
-            ):
+            matches = num_pattern.findall(line)
+            if any(tok in compact for tok in ("tunai", "cash")):
+                has_cash_tender = True
+                if matches:
+                    payment_amount = _parse_id_number(matches[-1]).quantize(Decimal("0.01"))
+                continue
+            if any(tok in compact for tok in ("kembalian", "change")):
+                has_cash_tender = True
+                if matches:
+                    change_amount = _parse_id_number(matches[-1]).quantize(Decimal("0.01"))
+                continue
+            if any(tok in compact for tok in ("dibayar", "transfer", "qris")):
+                if matches:
+                    payment_amount = _parse_id_number(matches[-1]).quantize(Decimal("0.01"))
+                continue
+            if any(tok in compact for tok in ("point", "poin")):
                 continue
 
-            matches = num_pattern.findall(line)
             if not matches:
                 continue
             val = _parse_id_number(matches[-1])
@@ -327,12 +358,15 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
             elif any(
                 k in compact
                 for k in (
-                    "grandtotal", "grandtotai", "amountdue", "totalbayar",
+                    "grandtotal", "grandtotai", "amountdue",
                     "totalbelanja", "totaltagihan", "totalpembayaran",
                 )
             ):
                 if val > 0:
                     grand_total = val.quantize(Decimal("0.01"))
+            elif "totalbayar" in compact:
+                if val > 0:
+                    total_bayar_val = val.quantize(Decimal("0.01"))
             elif any(compact.startswith(k) for k in ("total", "totai", "tota1", "fotal", "otal")) or " total" in lower:
                 if val > 0:
                     regular_total = val.quantize(Decimal("0.01"))
@@ -354,9 +388,18 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                 if abs(val) > 0:
                     discount_amount += abs(val).quantize(Decimal("0.01"))
 
+        # Jika ada Tunai/Kembalian atau Total sudah tercetak, Total Bayar adalah uang tunai yang dibayarkan
+        resolved_total = grand_total or regular_total
+        if resolved_total is None or (not has_cash_tender and total_bayar_val is not None):
+            resolved_total = resolved_total or total_bayar_val
+        if payment_amount is None and total_bayar_val is not None:
+            payment_amount = total_bayar_val
+
         return {
             "printed_subtotal": printed_subtotal,
-            "receipt_total": grand_total or regular_total,
+            "receipt_total": resolved_total,
+            "payment_amount": payment_amount,
+            "change_amount": change_amount,
             "discount_amount": discount_amount.quantize(Decimal("0.01")),
             "tax_amount": tax_amount.quantize(Decimal("0.01")),
             "service_charge": service_charge.quantize(Decimal("0.01")),
@@ -386,13 +429,16 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
         items: list[dict] = []
         summary_lines: list[str] = []
 
-        # Mendukung x, X, *, dan simbol Unicode × (\u00d7)
+        # Mendukung x, X, *, simbol Unicode × (\u00d7), satuan opsional (PCS/BTL/PACK), serta format @harga
+        unit_opt = r"(?:(?:pcs?|btl|pack|box|cup|porsi|kg|gr|g|ml|l|unit|buah)\s+)?"
         inline_qty_price = re.compile(
-            r"^(.+?)\s+(\d{1,3}(?:[.,]\d+)?)\s*[xX×*]\s*(?:rp\.?\s*)?([\d.,]+)(?:\s*=?\s*(?:rp\.?\s*)?([\d.,]+))?$",
+            rf"^(.+?)\s+(\d{{1,3}}(?:[.,]\d+)?)\s*{unit_opt}[xX×*]\s*@?\s*(?:rp\.?\s*)?([\d.,]+)"
+            r"(?:\s*=?\s*(?:rp\.?\s*)?([\d.,]+))?$",
             re.IGNORECASE,
         )
         qty_price_only = re.compile(
-            r"^(?:.{1,4}\s+)?(\d{1,3}(?:[.,]\d+)?)\s*[xX×*]\s*(?:rp\.?\s*)?([\d.,]+)(?:\s+.*)?$",
+            rf"^(?:.{{1,4}}\s+)?(\d{{1,3}}(?:[.,]\d+)?)\s*{unit_opt}[xX×*]\s*@?\s*(?:rp\.?\s*)?([\d.,]+)"
+            r"(?:\s*=?\s*(?:rp\.?\s*)?([\d.,]+))?(?:\s+.*)?$",
             re.IGNORECASE,
         )
         leading_qty_x = re.compile(
@@ -426,8 +472,16 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
         prev_candidate_name: str | None = None
         last_item_discountable = False
         in_summary_section = False
-        leaked_next_price: Decimal | None = None
-        pending_qty_item: tuple[Decimal, str] | None = None
+        # Simpan (source_line_idx, value) agar tidak pernah bocor melampaui 2 baris tetangga
+        leaked_next_price: tuple[int, Decimal] | None = None
+        pending_qty_item: tuple[int, Decimal, str] | None = None
+        skip_next_standalone_price: Decimal | None = None
+
+        def _reset_pending_state() -> None:
+            nonlocal prev_candidate_name, leaked_next_price, pending_qty_item
+            prev_candidate_name = None
+            leaked_next_price = None
+            pending_qty_item = None
 
         def _apply_discount(disc_val: Decimal) -> None:
             if not items or not last_item_discountable:
@@ -455,7 +509,7 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                 if any(k in compact_lower for k in ("discount", "diskon", "disc")):
                     pos_m = re.search(r"([\d]{1,3}(?:[.,]\d{3})+|\d{4,})\s*$", raw_line)
                     if pos_m and "-" not in raw_line.split()[-1]:
-                        leaked_next_price = _parse_id_number(pos_m.group(1))
+                        leaked_next_price = (idx, _parse_id_number(pos_m.group(1)))
                         prev_candidate_name = None
                         continue
 
@@ -466,7 +520,11 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                     prev_candidate_name = None
                     continue
 
-            # Cek apakah baris ini termasuk ringkasan biaya/total
+            # Cek apakah baris ini termasuk ringkasan biaya/total atau Tunai/Kembalian untuk konteks Total Bayar
+            if any(compact_lower.startswith(sk) for sk in ("tunai", "cash", "kembalian", "change")):
+                summary_lines.append(raw_line)
+                continue
+
             if any(compact_lower.startswith(sk) for sk in summary_keywords) or "total" in raw_line.lower():
                 if not any(tok in compact_lower for tok in ("points", "poin", "earned")):
                     # Jika label (misal "Total") tidak punya angka di baris yang sama, ambil dari baris tetangga
@@ -486,14 +544,33 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                     )
                     if any(compact_lower.startswith(k) for k in sum_starts):
                         in_summary_section = True
-                    prev_candidate_name = None
+                    _reset_pending_state()
                     last_item_discountable = False
                     continue
 
+            if in_summary_section:
+                summary_lines.append(raw_line)
+                continue
+
             if idx == 0 or self._is_metadata_line(raw_line):
-                prev_candidate_name = None
+                _reset_pending_state()
                 last_item_discountable = False
                 continue
+
+            # Lewati baris modifier/catatan item seperti "> 1 TELUR MATANG" atau "+ Extra Ice"
+            if raw_line.lstrip().startswith((">", "+")) and not re.search(r"[\d]{1,3}(?:[.,]\d{3})+$", raw_line):
+                continue
+
+            # Jika baris ini hanya angka subtotal yang sudah dihitung dari baris inline sebelumnya (mis. "30,000")
+            if (
+                skip_next_standalone_price is not None
+                and re.fullmatch(r"(?:rp\.?\s*)?[\d.,]+", raw_line, re.IGNORECASE)
+            ):
+                val_only = _parse_id_number(raw_line)
+                if abs(val_only - skip_next_standalone_price) <= Decimal("5"):
+                    skip_next_standalone_price = None
+                    continue
+            skip_next_standalone_price = None
 
             lower = raw_line.lower()
             if any(lower.startswith(h) for h in self.ADDRESS_HINTS) or re.search(
@@ -509,11 +586,17 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
             if m2 and prev_candidate_name:
                 qty = Decimal(m2.group(1).replace(",", "."))
                 unit_price = _parse_id_number(m2.group(2))
+                explicit_sub = _parse_id_number(m2.group(3)) if m2.group(3) else None
                 if 0 < qty <= 500:
                     # Bersihkan subtotal kanan yang ikut tertempel di nama (misal "1. INDOMIE 6,400")
                     clean_prev = re.sub(r"\s+[\d]{1,3}(?:[.,]\d{3})+$", "", prev_candidate_name).strip()
-                    items.append(self._make_item(clean_prev, qty, unit_price))
-                    prev_candidate_name = None
+                    sub = (
+                        explicit_sub
+                        if explicit_sub and abs(qty * unit_price - explicit_sub) <= Decimal("5")
+                        else None
+                    )
+                    items.append(self._make_item(clean_prev, qty, unit_price, subtotal=sub))
+                    _reset_pending_state()
                     last_item_discountable = True
                     continue
 
@@ -525,7 +608,7 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                     line_total = _parse_id_number(m3.group(3))
                     unit_price = (line_total / qty).quantize(Decimal("0.01"))
                     items.append(self._make_item(name, qty, unit_price, subtotal=line_total))
-                    prev_candidate_name = None
+                    _reset_pending_state()
                     last_item_discountable = True
                     continue
 
@@ -534,9 +617,18 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                 name = m1.group(1).strip()
                 qty = Decimal(m1.group(2).replace(",", "."))
                 unit_price = _parse_id_number(m1.group(3))
+                explicit_sub = _parse_id_number(m1.group(4)) if m1.group(4) else None
                 if any(ch.isalpha() for ch in name) and 0 < qty <= 500:
-                    items.append(self._make_item(name, qty, unit_price))
-                    prev_candidate_name = None
+                    expected_sub = (qty * unit_price).quantize(Decimal("0.01"))
+                    sub = (
+                        explicit_sub
+                        if explicit_sub and abs(expected_sub - explicit_sub) <= Decimal("5")
+                        else expected_sub
+                    )
+                    items.append(self._make_item(name, qty, unit_price, subtotal=sub))
+                    if explicit_sub is None:
+                        skip_next_standalone_price = expected_sub
+                    _reset_pending_state()
                     last_item_discountable = True
                     continue
 
@@ -548,7 +640,7 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                 subtotal = _parse_id_number(m4.group(4))
                 if 0 < qty <= 500 and abs((qty * unit_price) - subtotal) <= Decimal("50"):
                     items.append(self._make_item(name, qty, unit_price, subtotal=subtotal))
-                    prev_candidate_name = None
+                    _reset_pending_state()
                     last_item_discountable = True
                     continue
 
@@ -560,7 +652,7 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                 if 1 <= qty <= 99:
                     unit_price = (line_total / qty).quantize(Decimal("0.01"))
                     items.append(self._make_item(name, qty, unit_price, subtotal=line_total))
-                    prev_candidate_name = None
+                    _reset_pending_state()
                     last_item_discountable = True
                     continue
 
@@ -571,19 +663,18 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                 continue
 
             m6 = name_and_single_price.match(line)
-            if m6 and not in_summary_section:
+            if m6 and not in_summary_section and not re.match(r"^\d+\s*[xX×*]\s*@?", line):
                 name = m6.group(1).strip()
                 price = _parse_id_number(m6.group(2))
                 if not re.search(
                     r"\b(?:phone|telp|hp|npwp|point|points|poin|sn|bca|bri|bni|mandiri|harga satuan)\b",
                     lower,
                 ):
-                    if pending_qty_item is not None:
-                        p_qty, p_name = pending_qty_item
+                    if pending_qty_item is not None and (idx - pending_qty_item[0]) <= 2:
+                        _, p_qty, p_name = pending_qty_item
                         unit_p = (price / p_qty).quantize(Decimal("0.01"))
                         items.append(self._make_item(p_name, p_qty, unit_p, subtotal=price))
-                        pending_qty_item = None
-                        prev_candidate_name = None
+                        _reset_pending_state()
                         last_item_discountable = True
                         continue
                     if (
@@ -591,11 +682,11 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                         and leading_qty_no_price.match(next_line)
                         and not re.search(r"[\d]{1,3}(?:[.,]\d{3})+$", next_line)
                     ):
-                        leaked_next_price = price
+                        leaked_next_price = (idx, price)
                         prev_candidate_name = None
                         continue
                     items.append(self._make_item(name, Decimal("1"), price))
-                    prev_candidate_name = None
+                    _reset_pending_state()
                     last_item_discountable = True
                     continue
 
@@ -604,15 +695,14 @@ class RuleBasedReceiptExtractor(IReceiptExtractor):
                 qty = Decimal(m_qty_np.group(1))
                 name = m_qty_np.group(2).strip()
                 if any(ch.isalpha() for ch in name) and 0 < qty <= 500:
-                    if leaked_next_price is not None:
-                        unit_p = (leaked_next_price / qty).quantize(Decimal("0.01"))
-                        items.append(self._make_item(name, qty, unit_p, subtotal=leaked_next_price))
-                        leaked_next_price = None
-                        pending_qty_item = None
-                        prev_candidate_name = None
+                    if leaked_next_price is not None and (idx - leaked_next_price[0]) <= 2:
+                        _, leaked_val = leaked_next_price
+                        unit_p = (leaked_val / qty).quantize(Decimal("0.01"))
+                        items.append(self._make_item(name, qty, unit_p, subtotal=leaked_val))
+                        _reset_pending_state()
                         last_item_discountable = True
                         continue
-                    pending_qty_item = (qty, name)
+                    pending_qty_item = (idx, qty, name)
                     prev_candidate_name = None
                     continue
 

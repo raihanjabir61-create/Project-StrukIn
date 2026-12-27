@@ -28,6 +28,10 @@ class ExtractedReceiptPayload(BaseModel):
     total_amount: Decimal = Field(default=Decimal("0.00"), ge=0)
     receipt_total: Decimal | None = Field(default=None, ge=0)
     printed_subtotal: Decimal | None = Field(default=None, ge=0)
+    payment_amount: Decimal | None = Field(default=None, ge=0)
+    change_amount: Decimal | None = Field(default=None, ge=0)
+    discrepancy_amount: Decimal = Field(default=Decimal("0.00"), ge=0)
+    inconsistent_fields: list[str] = Field(default_factory=list)
     tax_included: bool = False
     unidentified_fields: list[str] = Field(default_factory=list)
     needs_user_review: bool = True

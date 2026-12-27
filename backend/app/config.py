@@ -38,6 +38,7 @@ class Settings:
 
     OCR_PROVIDER: str = os.getenv("OCR_PROVIDER", "mock")
     EXTRACTOR_PROVIDER: str = os.getenv("EXTRACTOR_PROVIDER", "rule")
+    EVALUATOR_PROVIDER: str = os.getenv("EVALUATOR_PROVIDER", "strict")
     TESSERACT_CMD: str = os.getenv(
         "TESSERACT_CMD", r"C:\Program Files\Tesseract-OCR\tesseract.exe"
     )
@@ -53,6 +54,7 @@ class Settings:
         load_dotenv(dotenv_path=ENV_PATH, override=True)
         self.OCR_PROVIDER = os.getenv("OCR_PROVIDER", self.OCR_PROVIDER)
         self.EXTRACTOR_PROVIDER = os.getenv("EXTRACTOR_PROVIDER", self.EXTRACTOR_PROVIDER)
+        self.EVALUATOR_PROVIDER = os.getenv("EVALUATOR_PROVIDER", self.EVALUATOR_PROVIDER)
         self.TESSERACT_CMD = os.getenv("TESSERACT_CMD", self.TESSERACT_CMD)
         self.GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", self.GEMINI_API_KEY)
         self.GEMINI_MODEL = os.getenv("GEMINI_MODEL", self.GEMINI_MODEL)

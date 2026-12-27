@@ -14,6 +14,10 @@ class GradingSummary(BaseModel):
     similarity_score: float = Field(
         ..., ge=0.0, le=1.0, description="Skor kemiripan/kelengkapan simulasi (0.0 - 1.0)"
     )
+    status: Literal["Akurat", "Perlu Pemeriksaan", "Ekstraksi Tidak Lengkap"] = Field(
+        default="Perlu Pemeriksaan",
+        description="Status kelayakan hasil ekstraksi struk",
+    )
     notes: str = Field(..., min_length=1, description="Catatan hasil evaluasi simulasi")
 
 

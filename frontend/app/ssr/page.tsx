@@ -6,8 +6,9 @@ import { API_URL } from "@/services/api";
 export const dynamic = "force-dynamic";
 
 async function fetchServerOverview(): Promise<{ data: PublicOverviewData | null; error: string | null }> {
+  const ssrApiUrl = process.env.INTERNAL_API_URL || API_URL;
   try {
-    const res = await fetch(`${API_URL}/api/dashboard/public-overview`, {
+    const res = await fetch(`${ssrApiUrl}/api/dashboard/public-overview`, {
       cache: "no-store",
       signal: AbortSignal.timeout(5000),
     });

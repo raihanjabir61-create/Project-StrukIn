@@ -1,7 +1,9 @@
 """Service orkestrasi upload struk, OCR, AI Extractor, Evaluator, Retry/Fallback & Konfirmasi."""
 
+import re
 import uuid
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 
 from app.business_logic.exceptions import (
@@ -109,14 +111,34 @@ class ReceiptProcessingService:
         )
 
         fallback_activated = ocr_fallback or ext_fallback
-        source_type = "fallback" if fallback_activated else self._ocr.provider_name
-        status = "fallback_used" if fallback_activated else "waiting_for_review"
+        selected_ocr = getattr(self._ocr, "last_selected_provider", None)
+        if fallback_activated:
+            source_type = "fallback"
+        elif selected_ocr:
+            source_type = f"{self._ocr.provider_name}:{selected_ocr}"
+        else:
+            source_type = self._ocr.provider_name
 
         extracted_payload = ExtractedReceiptPayload(**raw_extracted)
 
         # 4. AI Evaluator (Materi 7)
         self._receipts.update(receipt, processing_status="evaluating")
         evaluation = self._evaluator.evaluate(extracted_payload.model_dump(mode="json"))
+
+        # 5. Validasi kelayakan hasil ekstraksi (jangan klaim akurat jika hasil mencurigakan)
+        quality_issues = self._detect_extraction_issues(extracted_payload)
+        if quality_issues:
+            for issue in quality_issues:
+                if issue not in extracted_payload.warnings:
+                    extracted_payload.warnings.append(issue)
+            extracted_payload.needs_user_review = True
+
+        if fallback_activated:
+            status = "fallback_used"
+        elif evaluation.status != "Akurat" or quality_issues or extracted_payload.unidentified_fields:
+            status = "needs_review_low_confidence"
+        else:
+            status = "waiting_for_review"
 
         parsed_date: date | None = extracted_payload.transaction_date
         self._receipts.update(
@@ -138,6 +160,29 @@ class ReceiptProcessingService:
             extracted_data=extracted_payload,
             evaluation=evaluation,
         )
+
+    @staticmethod
+    def _detect_extraction_issues(payload: ExtractedReceiptPayload) -> list[str]:
+        """Mendeteksi hasil ekstraksi yang tidak layak atau berisiko keliru tanpa memalsukan data."""
+        issues: list[str] = []
+        bad_name_re = re.compile(r"^\d+\s*[xX×*]\s*@?\s*[\d.,]+")
+
+        if "items" in payload.unidentified_fields or not payload.items:
+            issues.append("Daftar barang belum terbaca lengkap; mohon periksa foto struk.")
+            return issues
+
+        for item in payload.items:
+            name = item.item_name.strip()
+            if bad_name_re.match(name):
+                issues.append(f"Nama barang '{name}' terdeteksi seperti pola quantity/harga.")
+            if item.unit_price > Decimal("100000000") or item.subtotal > Decimal("200000000"):
+                issues.append(f"Nominal item '{name}' terlalu besar; kemungkinan barcode ikut terbaca.")
+
+        if payload.discrepancy_amount > Decimal("50"):
+            issues.append(
+                f"Terdapat selisih nominal sebesar Rp {payload.discrepancy_amount:,.0f}; wajib diperiksa."
+            )
+        return issues
 
     @staticmethod
     def _safe_fallback_ocr(primary_fallback: IOCRProvider, image_path: str) -> str:

@@ -194,3 +194,101 @@ def test_deterministic_grand_total_calculation_and_validation() -> None:
             items_subtotal=Decimal("10000.00"),
             discount_amount=Decimal("20000.00"),
         )
+
+
+def test_9_at_price_format_2digit_date_and_cash_tendered() -> None:
+    from app.ai_evaluator.mock_evaluator import MockAIEvaluator
+
+    ocr_text = (
+        "FARVO\n"
+        "FARVO Coffee & Space\n"
+        "Waktu : 24 Des 26 23:20\n"
+        "FAR Ice Coffee Aren Large 1x @30,000\n"
+        "30,000\n"
+        "Peach Americano\n"
+        "1x @26,000 26,000\n"
+        "Nasi Goreng Jakarta\n"
+        "2x @37,000 74,000\n"
+        "> 1 TELUR MATANG\n"
+        "Mineral Water 550ml\n"
+        "2x @5,000 10,000\n"
+        "Subtotal 6 Produk 140,000\n"
+        "Total 140,000\n"
+        "Tunai 150,000\n"
+        "Total Bayar 150,000\n"
+        "Kembalian 10,000"
+    )
+    data = RuleBasedReceiptExtractor().extract_data(ocr_text)
+    assert data["transaction_date"] == "2026-12-24"
+    assert len(data["items"]) == 4
+    assert data["items"][0]["item_name"] == "FAR Ice Coffee Aren Large"
+    assert data["items"][1]["item_name"] == "Peach Americano"
+    assert data["items"][2]["item_name"] == "Nasi Goreng Jakarta"
+    assert data["items"][2]["quantity"] == 2.0
+    assert data["items"][2]["unit_price"] == "37000.00"
+    assert data["items"][2]["subtotal"] == "74000.00"
+    assert data["items"][3]["item_name"] == "Mineral Water 550ml"
+    assert data["items"][3]["quantity"] == 2.0
+    assert data["items_subtotal"] == "140000.00"
+    assert data["receipt_total"] == "140000.00"
+    assert data["total_amount"] == "140000.00"
+
+    ev = MockAIEvaluator().evaluate(data)
+    assert ev.status == "Akurat"
+    assert ev.grade == "A"
+
+    # Uji evaluator menolak nama item berupa "1x @26,000"
+    bad_ev = MockAIEvaluator().evaluate(
+        {
+            "store_name": "FARVO",
+            "transaction_date": "2026-12-24",
+            "items": [
+                {"item_name": "1x @26,000", "quantity": 1, "unit_price": "26000", "subtotal": "26000"}
+            ],
+            "total_amount": "26000",
+            "receipt_total": "140000",
+        }
+    )
+    assert bad_ev.status != "Akurat"
+    assert bad_ev.grade != "A"
+
+
+def test_10_unit_word_pcs_payment_change_and_strict_evaluator() -> None:
+    from app.ai_evaluator.strict_evaluator import StrictCompletenessEvaluator
+
+    ocr_text = (
+        "TOKO CONTOH\n"
+        "2026-12-27\n"
+        "INDOMIE GORENG\n"
+        "2 PCS X 3.000 = 6.000\n"
+        "AQUA 600ML 4.500\n"
+        "Subtotal 10.500\n"
+        "Total 10.500\n"
+        "Tunai 20.000\n"
+        "Kembalian 9.500"
+    )
+    data = RuleBasedReceiptExtractor().extract_data(ocr_text)
+    assert len(data["items"]) == 2
+    assert data["items"][0]["item_name"] == "INDOMIE GORENG"
+    assert data["items"][0]["quantity"] == 2.0
+    assert data["items"][0]["unit_price"] == "3000.00"
+    assert data["items"][0]["subtotal"] == "6000.00"
+    assert data["items"][1]["item_name"] == "AQUA 600ML"
+    assert data["items"][1]["subtotal"] == "4500.00"
+    assert data["payment_amount"] == "20000.00"
+    assert data["change_amount"] == "9500.00"
+    assert data["discrepancy_amount"] == "0.00"
+
+    sev = StrictCompletenessEvaluator().evaluate(data)
+    assert sev.status == "Akurat"
+    assert sev.grade == "A"
+
+    bad_sev = StrictCompletenessEvaluator().evaluate(
+        {
+            "store_name": "TOKO",
+            "transaction_date": "2026-12-27",
+            "items": [{"item_name": "2x @3.000", "quantity": 1, "unit_price": "3000", "subtotal": "3000"}],
+            "total_amount": "3000",
+        }
+    )
+    assert bad_sev.status != "Akurat"

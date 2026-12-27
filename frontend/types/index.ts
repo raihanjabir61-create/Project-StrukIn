@@ -23,6 +23,7 @@ export interface ExtractedItem {
 export interface GradingSummary {
   grade: "A" | "B" | "C" | "D";
   similarity_score: number;
+  status?: "Akurat" | "Perlu Pemeriksaan" | "Ekstraksi Tidak Lengkap";
   notes: string;
 }
 
@@ -45,6 +46,10 @@ export interface ReceiptUploadResponse {
     total_amount: string;
     receipt_total?: string | null;
     printed_subtotal?: string | null;
+    payment_amount?: string | null;
+    change_amount?: string | null;
+    discrepancy_amount?: string;
+    inconsistent_fields?: string[];
     tax_included?: boolean;
     unidentified_fields?: string[];
     needs_user_review: boolean;

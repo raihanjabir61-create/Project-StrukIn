@@ -59,4 +59,4 @@ def test_detect_and_warp_receipt_crops_paper_from_dark_background() -> None:
     warped = detect_and_warp_receipt(canvas)
     h, w = warped.shape[:2]
     assert 280 <= w <= 360
-    assert 480 <= h <= 560
+    assert 480 <= h <= 580

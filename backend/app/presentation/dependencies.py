@@ -5,6 +5,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.ai_evaluator.mock_evaluator import MockAIEvaluator
+from app.ai_evaluator.strict_evaluator import StrictCompletenessEvaluator
 from app.business_logic.exceptions import AuthenticationError
 from app.business_logic.interfaces.ai_evaluator import IAIEvaluator
 from app.business_logic.interfaces.ocr_provider import IOCRProvider
@@ -87,7 +88,9 @@ def _build_extractor() -> IReceiptExtractor:
 
 
 def _build_evaluator() -> IAIEvaluator:
-    return MockAIEvaluator()
+    if settings.EVALUATOR_PROVIDER.lower() == "mock":
+        return MockAIEvaluator()
+    return StrictCompletenessEvaluator()
 
 
 def get_receipt_service(

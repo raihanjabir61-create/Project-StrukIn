@@ -41,7 +41,7 @@ export default function ReviewReceiptPage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [receiptImgUrl, setReceiptImgUrl] = useState<string | null>(null);
-  const [leftTab, setLeftTab] = useState<"image" | "ocr">("image");
+  const [leftTab, setLeftTab] = useState<"image" | "ocr" | "json">("image");
 
   useEffect(() => {
     let imgUrl: string | null = null;
@@ -171,6 +171,12 @@ export default function ReviewReceiptPage() {
   const warnings = data?.extracted_data?.warnings || [];
   const receiptTotal = data?.extracted_data?.receipt_total;
   const unidentified = data?.extracted_data?.unidentified_fields || [];
+  const inconsistentFields = data?.extracted_data?.inconsistent_fields || [];
+  const isIncomplete =
+    data?.processing_status === "needs_review_low_confidence" ||
+    unidentified.length > 0 ||
+    inconsistentFields.length > 0 ||
+    data?.evaluation?.status === "Ekstraksi Tidak Lengkap";
   const hasMismatch =
     receiptTotal && Number(receiptTotal) > 0 && Math.abs(computedTotal - Number(receiptTotal)) > 5;
 
@@ -189,17 +195,30 @@ export default function ReviewReceiptPage() {
         {data && (
           <div className="flex flex-wrap gap-2 text-xs">
             <span className="rounded-full border border-slate-200 bg-white px-3 py-1 font-medium text-zinc-700">
-              Sumber: {data.source_type}
+              OCR: {data.source_type}
             </span>
             {data.fallback_activated && (
               <span className="rounded-full border border-amber-200 bg-amber-50 px-3 py-1 font-semibold text-amber-800">
                 Fallback Aktif
               </span>
             )}
+            {isIncomplete && (
+              <span className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1 font-semibold text-amber-900">
+                Ekstraksi Belum Lengkap / Perlu Cek
+              </span>
+            )}
             {data.evaluation && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 font-semibold text-emerald-800">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold ${
+                  data.evaluation.status === "Akurat"
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : data.evaluation.status === "Ekstraksi Tidak Lengkap"
+                    ? "border-red-200 bg-red-50 text-red-800"
+                    : "border-amber-200 bg-amber-50 text-amber-800"
+                }`}
+              >
                 <Sparkles className="h-3.5 w-3.5" strokeWidth={2} />
-                Evaluator (Simulasi): Grade {data.evaluation.grade} (
+                {data.evaluation.status || "Perlu Pemeriksaan"} • Grade {data.evaluation.grade} (
                 {Math.round(data.evaluation.similarity_score * 100)}%)
               </span>
             )}
@@ -260,7 +279,16 @@ export default function ReviewReceiptPage() {
                   leftTab === "ocr" ? "bg-white text-[#0f3d3e] shadow-xs" : "text-slate-500"
                 }`}
               >
-                Teks Mentah OCR
+                Raw OCR
+              </button>
+              <button
+                type="button"
+                onClick={() => setLeftTab("json")}
+                className={`rounded-md px-2.5 py-1 transition ${
+                  leftTab === "json" ? "bg-white text-[#0f3d3e] shadow-xs" : "text-slate-500"
+                }`}
+              >
+                JSON
               </button>
             </div>
           </div>
@@ -277,12 +305,16 @@ export default function ReviewReceiptPage() {
               </div>
             ) : (
               <div className="mt-3 flex h-48 items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 text-xs text-slate-500">
-                Pratinjau foto tidak tersedia. Silakan cek tab Teks Mentah OCR.
+                Pratinjau foto tidak tersedia. Silakan cek tab Raw OCR.
               </div>
             )
-          ) : (
+          ) : leftTab === "ocr" ? (
             <pre className="font-mono-num mt-3 max-h-[540px] overflow-auto whitespace-pre-wrap rounded-xl border border-slate-200/70 bg-slate-50 p-3.5 text-xs leading-relaxed text-zinc-700">
               {data?.ocr_text || "Tidak ada teks OCR."}
+            </pre>
+          ) : (
+            <pre className="font-mono-num mt-3 max-h-[540px] overflow-auto whitespace-pre-wrap rounded-xl border border-slate-200/70 bg-slate-50 p-3.5 text-[11px] leading-relaxed text-zinc-700">
+              {JSON.stringify(data?.extracted_data ?? {}, null, 2)}
             </pre>
           )}
         </BentoSurface>
@@ -292,26 +324,42 @@ export default function ReviewReceiptPage() {
             <div className="grid gap-4 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-semibold uppercase tracking-wider text-zinc-600">
-                  Nama Toko
+                  Nama Toko{" "}
+                  {unidentified.includes("store_name") && (
+                    <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
+                      Perlu Cek
+                    </span>
+                  )}
                 </label>
                 <input
                   type="text"
                   required
                   value={storeName}
                   onChange={(e) => setStoreName(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none focus:border-[#0d7c66]"
+                  className={`w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none focus:border-[#0d7c66] ${
+                    unidentified.includes("store_name") ? "border-amber-400" : "border-slate-200"
+                  }`}
                 />
               </div>
               <div className="flex flex-col gap-1.5">
                 <label className="text-xs font-semibold uppercase tracking-wider text-zinc-600">
-                  Tanggal Transaksi
+                  Tanggal Transaksi{" "}
+                  {unidentified.includes("transaction_date") && (
+                    <span className="ml-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
+                      Perlu Cek
+                    </span>
+                  )}
                 </label>
                 <input
                   type="date"
                   required
                   value={txDate}
                   onChange={(e) => setTxDate(e.target.value)}
-                  className="font-mono-num w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none focus:border-[#0d7c66]"
+                  className={`font-mono-num w-full rounded-xl border bg-white px-3.5 py-2 text-sm text-zinc-900 outline-none focus:border-[#0d7c66] ${
+                    unidentified.includes("transaction_date")
+                      ? "border-amber-400"
+                      : "border-slate-200"
+                  }`}
                 />
               </div>
               <div className="flex flex-col gap-1.5">
@@ -371,6 +419,10 @@ export default function ReviewReceiptPage() {
                 <AnimatePresence>
                   {items.map((item, idx) => {
                     const rowSubtotal = Number(item.quantity || 0) * Number(item.unit_price || 0);
+                    const badName =
+                      /^\d+\s*[xX×*]\s*@?\s*[\d.,]+/.test(item.item_name.trim()) ||
+                      item.item_name.includes("Periksa Manual");
+                    const suspiciousPrice = Number(item.unit_price) > 100_000_000 || Number(item.quantity) <= 0;
                     return (
                       <motion.div
                         key={idx}
@@ -387,7 +439,9 @@ export default function ReviewReceiptPage() {
                           placeholder="Nama barang"
                           value={item.item_name}
                           onChange={(e) => updateItem(idx, "item_name", e.target.value)}
-                          className="col-span-5 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0d7c66]"
+                          className={`col-span-5 rounded-xl border px-3 py-2 text-sm outline-none focus:border-[#0d7c66] ${
+                            badName ? "border-amber-400 bg-amber-50/40" : "border-slate-200"
+                          }`}
                         />
                         <input
                           type="number"
@@ -396,7 +450,9 @@ export default function ReviewReceiptPage() {
                           required
                           value={item.quantity}
                           onChange={(e) => updateItem(idx, "quantity", Number(e.target.value))}
-                          className="font-mono-num col-span-2 rounded-xl border border-slate-200 px-2.5 py-2 text-sm outline-none focus:border-[#0d7c66]"
+                          className={`font-mono-num col-span-2 rounded-xl border px-2.5 py-2 text-sm outline-none focus:border-[#0d7c66] ${
+                            Number(item.quantity) <= 0 ? "border-amber-400 bg-amber-50/40" : "border-slate-200"
+                          }`}
                         />
                         <input
                           type="number"
@@ -405,7 +461,9 @@ export default function ReviewReceiptPage() {
                           required
                           value={item.unit_price}
                           onChange={(e) => updateItem(idx, "unit_price", Number(e.target.value))}
-                          className="font-mono-num col-span-2 rounded-xl border border-slate-200 px-2.5 py-2 text-sm outline-none focus:border-[#0d7c66]"
+                          className={`font-mono-num col-span-2 rounded-xl border px-2.5 py-2 text-sm outline-none focus:border-[#0d7c66] ${
+                            suspiciousPrice ? "border-amber-400 bg-amber-50/40" : "border-slate-200"
+                          }`}
                         />
                         <span className="font-mono-num col-span-2 text-right text-xs font-semibold text-zinc-700">
                           {formatRupiah(rowSubtotal)}

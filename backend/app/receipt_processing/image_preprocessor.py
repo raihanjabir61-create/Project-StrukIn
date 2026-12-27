@@ -50,9 +50,9 @@ def detect_and_warp_receipt(rgb: np.ndarray) -> np.ndarray:
     box = cv2.boxPoints(rect)
     tl, tr, br, bl = _order_box_points(box)
 
-    # Margin aman proporsional agar karakter di tepi kertas (misal "1X" / "Subtotal") tidak terpotong
+    # Margin aman proporsional agar karakter di tepi kertas (termasuk atas/bawah) tidak terpotong
     pad_x = max(24.0, float(w) * 0.03)
-    pad_y = max(24.0, float(h) * 0.02)
+    pad_y = max(32.0, float(h) * 0.03)
     tl = np.array([max(0.0, tl[0] - pad_x), max(0.0, tl[1] - pad_y)], dtype=np.float32)
     tr = np.array([min(float(w - 1), tr[0] + pad_x), max(0.0, tr[1] - pad_y)], dtype=np.float32)
     br = np.array([min(float(w - 1), br[0] + pad_x), min(float(h - 1), br[1] + pad_y)], dtype=np.float32)
@@ -76,6 +76,56 @@ def detect_and_warp_receipt(rgb: np.ndarray) -> np.ndarray:
         flags=cv2.INTER_CUBIC,
         borderMode=cv2.BORDER_REPLICATE,
     )
+
+
+def deskew_receipt(rgb: np.ndarray) -> np.ndarray:
+    """Meluruskan kemiringan kecil teks struk (-10° s.d. +10°) agar kolom kiri-kanan sejajar."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    inv = cv2.bitwise_not(gray)
+    _, thresh = cv2.threshold(inv, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    # Gabungkan huruf secara horizontal agar membentuk blok baris teks
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (25, 3))
+    dilated = cv2.dilate(thresh, kernel, iterations=1)
+    coords = np.column_stack(np.where(dilated > 0))
+    if len(coords) < 200:
+        return rgb
+
+    angle = cv2.minAreaRect(coords)[-1]
+    if angle < -45:
+        angle = -(90 + angle)
+    elif angle > 45:
+        angle = 90 - angle
+    else:
+        angle = -angle
+
+    if abs(angle) < 1.0 or abs(angle) > 10.0:
+        return rgb
+
+    h, w = rgb.shape[:2]
+    center = (w / 2.0, h / 2.0)
+    matrix = cv2.getRotationMatrix2D(center, angle, 1.0)
+    return cv2.warpAffine(
+        rgb,
+        matrix,
+        (w, h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+
+def enhance_for_shadow_and_faded_thermal(rgb: np.ndarray) -> np.ndarray:
+    """Mengatasi bayangan tidak merata dan cetakan thermal pudar dengan normalisasi iluminasi."""
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    _, w = gray.shape
+    if w < 800:
+        scale = 1000.0 / float(w)
+        gray = cv2.resize(gray, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+
+    denoised = cv2.bilateralFilter(gray, 5, 45, 45)
+    bg = cv2.GaussianBlur(denoised, (55, 55), 0)
+    norm = cv2.divide(denoised, bg, scale=255)
+    norm = cv2.normalize(norm, None, 0, 255, cv2.NORM_MINMAX)
+    return cv2.cvtColor(norm, cv2.COLOR_GRAY2RGB)
 
 
 def enhance_for_rapidocr(rgb: np.ndarray) -> np.ndarray:
@@ -114,3 +164,27 @@ def normalize_for_tesseract(rgb: np.ndarray) -> np.ndarray:
     # Penajaman ringan agar angka dan huruf tipis lebih terbaca Tesseract
     blurred = cv2.GaussianBlur(norm, (0, 0), sigmaX=1.0)
     return cv2.addWeighted(norm, 1.25, blurred, -0.25, 0)
+
+
+def split_long_receipt_strips(
+    rgb: np.ndarray, strip_height: int = 1600, overlap: int = 240
+) -> list[tuple[int, np.ndarray]]:
+    """Memecah struk panjang (>2400px, misal 100+ item) menjadi potongan tumpang-tindih.
+
+    Setiap potongan mengembalikan (y_offset, strip_rgb) agar koordinat Y dapat
+    direkonstruksi ulang tanpa memotong baris di perbatasan.
+    """
+    h, _ = rgb.shape[:2]
+    if h <= 2400:
+        return [(0, rgb)]
+
+    strips: list[tuple[int, np.ndarray]] = []
+    step = max(400, strip_height - overlap)
+    y = 0
+    while y < h:
+        y_end = min(h, y + strip_height)
+        strips.append((y, rgb[y:y_end]))
+        if y_end >= h:
+            break
+        y += step
+    return strips
