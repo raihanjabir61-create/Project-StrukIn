@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --bg-canvas: #f5f7f6;
+  --bg-surface: #ffffff;
+  --bg-panel-tint: #eef5f3;
+  --ink-primary: #0f3d3e;
+  --ink-body: #0f172a;
+  --ink-muted: #64748b;
+  --accent-emerald: #0d7c66;
+  --accent-amber: #d97706;
+}
+
+body {
+  background-color: #f5f7f6;
+  color: #0f172a;
+  font-family: var(--font-geist), system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+.font-mono-num {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes strukin-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  background-color: #e2e8f0;
+}
+
+.skeleton-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.7),
+    transparent
+  );
+  animation: strukin-shimmer 1.35s ease-in-out infinite;
+  will-change: transform;
+}
